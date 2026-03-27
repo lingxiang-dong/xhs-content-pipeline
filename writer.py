@@ -14,6 +14,8 @@ import certifi
 from books import Book
 from config import Settings
 
+CONTENT_MAX_CHARS = 500
+
 
 @dataclass(frozen=True)
 class GeneratedPost:
@@ -85,6 +87,43 @@ def _normalize_content_spacing(content: str) -> str:
     for paragraph in paragraphs:
         normalized.extend(_split_long_paragraph(paragraph, max_chars=46))
     return "\n\n".join(normalized).strip()
+
+
+def _visible_text_length(text: str) -> int:
+    return len(re.sub(r"\s+", "", text))
+
+
+def _trim_content_to_limit(content: str, max_chars: int = CONTENT_MAX_CHARS) -> str:
+    paragraphs = [part.strip() for part in content.split("\n\n") if part.strip()]
+    if not paragraphs:
+        return content.strip()
+
+    kept: list[str] = []
+    current_length = 0
+    for paragraph in paragraphs:
+        paragraph_length = _visible_text_length(paragraph)
+        if current_length + paragraph_length <= max_chars:
+            kept.append(paragraph)
+            current_length += paragraph_length
+            continue
+
+        remaining = max_chars - current_length
+        if remaining < 35:
+            break
+
+        sentences = [item.strip() for item in re.split(r"(?<=[。！？；])", paragraph) if item.strip()]
+        partial = ""
+        for sentence in sentences:
+            candidate = f"{partial}{sentence}"
+            if _visible_text_length(candidate) <= remaining:
+                partial = candidate
+            else:
+                break
+        if partial:
+            kept.append(partial.strip())
+        break
+
+    return "\n\n".join(kept).strip()
 
 
 BAD_PHRASES = [
@@ -188,7 +227,7 @@ def _looks_bad_title(title: str) -> bool:
 
 def _looks_bad_content(content: str) -> bool:
     clean = content.strip()
-    if len(clean) < 260:
+    if _visible_text_length(clean) < 180:
         return True
     if any(item in clean for item in BAD_PHRASES):
         return True
@@ -235,15 +274,13 @@ def _fallback_content(book: Book) -> str:
         [
             f"今天想推荐《{book.title}》。{summary}",
             "",
-            f"读这本书时，你很容易被它写到的处境拽进去。它不是靠热闹情节取胜，而是把人物一步步推到现实里，让你看见人在日子、关系和命运面前到底会怎样被改变。",
+            f"读这本书时，你很容易被它写到的处境拽进去。它不是靠热闹情节取胜，而是把人物一步步推到现实里，让你看见人在日子和命运面前会怎样被改变。",
             "",
-            f"{highlight}这种打动不是轻飘飘的“有感触”，而是你会真的记住书里的人，记住他们怎么熬、怎么撑、怎么在并不宽裕的人生里继续往前走。",
+            f"{highlight}这种打动不是轻飘飘的感触，而是你会真的记住书里的人，记住他们怎么熬、怎么撑、怎么继续往前走。",
             "",
-            f"我觉得《{book.title}》特别适合慢慢读。你会发现作者不是在替人物喊口号，而是在把那些不容易说出口的委屈、犹豫、体面和舍不得，一层层写给你看。",
+            f"我觉得《{book.title}》特别适合慢慢读。作者不是在替人物喊口号，而是在把那些不容易说出口的委屈、犹豫和舍不得，一层层写给你看。",
             "",
-            f"如果你最近想读一本不空、不悬、读完心里会留下东西的{book.category}作品，这本书很值得放进书单。它不一定让人轻松，但很容易让人真正记住。",
-            "",
-            "更重要的是，它不是读完就结束的那种书。很多感受会在你合上书之后慢慢冒出来，尤其是当你也正在经历选择、失去、坚持，或者试着重新理解生活的时候。",
+            f"如果你最近想读一本不空、读完心里会留下东西的{book.category}作品，这本书很值得放进书单。它不一定让人轻松，但很容易让人真正记住。",
             "",
             f"适合谁读：想知道这本书到底讲了什么的人，想读有内容的文学作品的人，或者最近刚好需要一点沉下来阅读的人。",
         ]
@@ -287,7 +324,7 @@ def _call_llm(book: Book, day_index: int, target_date: date, settings: Settings)
 2. 不要编造情节细节，不要长篇引用原文，不要像论文摘要。
 3. 要写清：这本书大概讲什么、核心人物或核心处境是什么、它最打动人的点、为什么值得读、适合谁读。
 4. 风格要像小红书读书博主，真诚、克制、有推荐感，但不要浮夸。
-5. 正文长度控制在 450 到 700 字，分成 6 到 9 段，每段 1 到 3 句。
+5. 正文长度控制在 320 到 500 字，分成 5 到 7 段，每段 1 到 3 句。
 6. 标题不要太泛，必须像真实会发出去的小红书标题，长度控制在 14 到 28 个字。
 7. 标题优先使用这些角度之一：适合某类人、一个瞬间被打动、读完后的感受、为什么值得一读。
 8. 标题不要只写书名，不要写成论文题目，不要过度营销。
@@ -343,7 +380,7 @@ def _call_llm(book: Book, day_index: int, target_date: date, settings: Settings)
         meta_line=f"{book.author} · {book.category} · 第{day_index}本",
         display_line=data.get("display_line", "").strip() or _fallback_display_line(book),
         titles=titles or _fallback_titles(book),
-        content=_normalize_content_spacing(data.get("content", "").strip() or _fallback_content(book)),
+        content=_trim_content_to_limit(_normalize_content_spacing(data.get("content", "").strip() or _fallback_content(book))),
         image_prompt=data.get("image_prompt", "").strip() or _fallback_prompt(book),
         source="ai",
     )
@@ -370,7 +407,7 @@ def generate_book_post(book: Book, day_index: int, target_date: date, settings: 
         meta_line=f"{book.author} · {book.category} · 第{day_index}本",
         display_line=_fallback_display_line(book),
         titles=_fallback_titles(book),
-        content=_normalize_content_spacing(_fallback_content(book)),
+        content=_trim_content_to_limit(_normalize_content_spacing(_fallback_content(book))),
         image_prompt=_fallback_prompt(book),
         source="template",
     )
